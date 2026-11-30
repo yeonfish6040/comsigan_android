@@ -4,21 +4,46 @@ import java.io.ByteArrayOutputStream
 import java.io.EOFException
 import java.io.IOException
 import java.net.HttpURLConnection
+import java.net.CookieManager
+import java.net.CookiePolicy
 import java.net.URL
 
 /** 컴시간은 평문 HTTP + 응답에 NUL이 섞여 있어서 바이트로 받아 직접 정리한다. */
 object Http {
     private const val TIMEOUT_MS = 15_000
+    // /st에서 발급한 세션을 검색·시간표 요청에도 보낸다. 전역 CookieHandler는 변경하지 않는다.
+    private val cookies = CookieManager(null, CookiePolicy.ACCEPT_ORIGINAL_SERVER)
 
-    fun getBytes(url: String): ByteArray {
-        val connection = (URL(url).openConnection() as HttpURLConnection).apply {
+    fun getBytes(url: String): ByteArray = request(url, "GET")
+
+    fun postBytes(url: String, body: ByteArray, headers: Map<String, String> = emptyMap()): ByteArray =
+        request(url, "POST", body, headers)
+
+    private fun request(
+        url: String,
+        method: String,
+        body: ByteArray? = null,
+        headers: Map<String, String> = emptyMap(),
+    ): ByteArray {
+        val target = URL(url)
+        val uri = target.toURI()
+        val connection = (target.openConnection() as HttpURLConnection).apply {
             connectTimeout = TIMEOUT_MS
             readTimeout = TIMEOUT_MS
-            requestMethod = "GET"
+            requestMethod = method
             useCaches = false
+            for ((name, values) in cookies.get(uri, emptyMap())) {
+                setRequestProperty(name, values.joinToString("; "))
+            }
+            headers.forEach(::setRequestProperty)
+            if (body != null) {
+                doOutput = true
+            }
         }
         try {
+            if (body != null) connection.outputStream.use { it.write(body) }
             val status = connection.responseCode
+            cookies.put(uri, connection.headerFields.filterKeys { it != null })
             if (status !in 200..299) throw ComciException("서버 응답 오류 ($status)")
             val buffer = ByteArrayOutputStream()
             connection.inputStream.use { it.copyTo(buffer) }

@@ -8,7 +8,7 @@ import org.json.JSONObject
  * 컴시간 원본 JSON 파서. 열람 페이지의 자료944()/동시그룹코드() 로직을 그대로 옮겼다.
  */
 class ComciDocument(json: String) {
-    private val root: JSONObject = JSONObject(json)
+    private val root: JSONObject = normalizeCurrentSchema(JSONObject(json))
 
     val schoolName: String get() = root.optString("학교명", "")
     val sourceUpdatedAt: String get() = root.optString("자료244", "")
@@ -282,6 +282,27 @@ class ComciDocument(json: String) {
                 trimmed.toIntOrNull() ?: trimmed.toDoubleOrNull()?.toInt() ?: 0
             }
             else -> 0
+        }
+
+        private fun normalizeCurrentSchema(payload: JSONObject): JSONObject {
+            if (!payload.has("GYM862")) return payload
+            payload.put("자료147", payload.opt("GYM862"))
+            payload.put("자료481", payload.opt("PJR264"))
+            payload.put("자료446", decodeObfuscatedValues(payload.opt("MUR679")))
+            payload.put("자료492", decodeObfuscatedValues(payload.opt("XIR243")))
+            payload.put("자료245", decodeObfuscatedValues(payload.opt("KUT226")))
+            payload.put("자료244", ComciEndpoint.decodeObfuscatedString(payload.opt("LNA496")) ?: payload.opt("LNA496"))
+            payload.put("시작일", ComciEndpoint.decodeObfuscatedString(payload.opt("XRR570")) ?: payload.opt("XRR570"))
+            payload.put("일자자료", decodeObfuscatedValues(payload.opt("ZWD816")))
+            return payload
+        }
+
+        private fun decodeObfuscatedValues(value: Any?): Any? = when (value) {
+            is JSONArray -> JSONArray().also { decoded ->
+                for (index in 0 until value.length()) decoded.put(decodeObfuscatedValues(value.opt(index)))
+            }
+            is String -> ComciEndpoint.decodeObfuscatedString(value) ?: value
+            else -> value
         }
     }
 }

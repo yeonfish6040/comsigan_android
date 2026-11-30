@@ -1,6 +1,7 @@
 package com.yftech.comsigan.data
 
 import java.net.URLEncoder
+import java.io.ByteArrayOutputStream
 import org.json.JSONArray
 
 /**
@@ -36,6 +37,7 @@ data class ComciEndpoint(
     val responseFormat: String = "enc2",
     val encodedSearch: Boolean = false,
     val protocolConfig: ComciProtocolConfig? = null,
+    val requestToken: String? = null,
 ) {
     val config get() = protocolConfig ?: ComciProtocolConfig.bundled
     fun searchUrl(query: String): String {
@@ -93,6 +95,31 @@ data class ComciEndpoint(
             return out.toString()
         }
 
+        fun decodeObfuscatedString(value: Any?): String? {
+            val encoded = value as? String ?: return null
+            val bytes = runCatching { decodeBase64(encoded) }.getOrNull() ?: return null
+            val key = "cKGI|=O#UWQ9".toByteArray(Charsets.US_ASCII)
+            val plain = ByteArray(bytes.size) { index -> (bytes[index].toInt() xor key[index % key.size].toInt()).toByte() }
+            return runCatching { String(plain, charset("EUC-KR")) }.getOrNull()
+        }
+
+        private fun decodeBase64(value: String): ByteArray {
+            val alphabet = BASE64_ALPHABET
+            require(value.isNotEmpty() && value.length % 4 == 0)
+            val output = ByteArrayOutputStream()
+            for (offset in value.indices step 4) {
+                val a = alphabet.indexOf(value[offset])
+                val b = alphabet.indexOf(value[offset + 1])
+                val c = if (value[offset + 2] == '=') 0 else alphabet.indexOf(value[offset + 2])
+                val d = if (value[offset + 3] == '=') 0 else alphabet.indexOf(value[offset + 3])
+                require(a >= 0 && b >= 0 && c >= 0 && d >= 0)
+                output.write((a shl 2) or (b shr 4))
+                if (value[offset + 2] != '=') output.write((b shl 4) or (c shr 2))
+                if (value[offset + 3] != '=') output.write((c shl 6) or d)
+            }
+            return output.toByteArray().also { require(base64(it) == value) }
+        }
+
         /** 중첩된 hour-obfuscated 문자열을 복원한다. JavaScript는 실행하지 않는다. */
         fun decodedPage(html: String, config: ComciProtocolConfig = ComciProtocolConfig.bundled): String {
             require(html.length <= 2_000_000)
@@ -129,10 +156,13 @@ data class ComciEndpoint(
         private fun decryptionKey(script: String, config: ComciProtocolConfig): String {
             for (pattern in config.patterns("key")) Regex(pattern).find(script)?.groupValues?.get(1)?.let { return it }
             // 공개 페이지의 조각 재배열만 해석한다. 임의 표현식은 평가하지 않는다.
-            val pattern = Regex(config.splitKeyPattern)
+            val pattern = Regex(config.splitKeyPattern).takeIf { it.containsMatchIn(script) }
+                ?: config.legacyKeyPattern?.let(::Regex)
+                ?: throw ComciException("시간표 서버의 요청 형식을 확인하지 못했습니다.")
             val match = pattern.find(script) ?: throw ComciException("시간표 서버의 요청 형식을 확인하지 못했습니다.")
             val pieces = JSONArray(match.groupValues[2])
-            val order = Regex(config.keyIndexPattern).findAll(match.groupValues[1])
+            val order = Regex(if (pattern.pattern == config.splitKeyPattern) config.keyIndexPattern else config.legacyKeyIndexPattern ?: config.keyIndexPattern)
+                .findAll(match.groupValues[1])
             val key = order.joinToString("") { pieces.getString(it.groupValues[1].toInt()) }
             require(Regex("[0-9a-f]{64}").matches(key)) { "Invalid timetable key" }
             return key
@@ -142,18 +172,26 @@ data class ComciEndpoint(
             val script = decodedPage(html, config)
             fun required(name: String): String {
                 for (pattern in config.patterns(name)) Regex(pattern).find(script)?.groupValues?.get(1)?.let { return it }
+                config.fallbackPattern(name)?.let { Regex(it).find(script)?.groupValues?.get(1)?.let { value -> return value } }
+                if (name == "format" && "_3548" in script) return "3548"
                 throw ComciException("시간표 서버의 요청 형식을 확인하지 못했습니다.")
             }
-            val fields = config.fixedEndpoint().dataKeys + config.fieldPatterns.mapValues { (_, pattern) ->
-                Regex(pattern).find(script)?.groupValues?.get(1)
-                    ?: throw ComciException("시간표 서버의 요청 형식을 확인하지 못했습니다.")
+            val legacyClient = "function EE1r(" in script && "function L7Au(" in script
+            val fields = config.fixedEndpoint().dataKeys + config.fieldPatterns.mapNotNull { (name, pattern) ->
+                Regex(pattern).find(script)?.groupValues?.get(1)?.let { name to it }
+            }.toMap()
+            if (!legacyClient && config.patterns("key").any { Regex(it).containsMatchIn(script) } && config.fieldPatterns.keys.any { it !in fields }) {
+                throw ComciException("시간표 서버의 요청 형식을 확인하지 못했습니다.")
             }
+            val format = config.patterns("format").firstNotNullOfOrNull { Regex(it).find(script)?.groupValues?.get(1) }
+                ?: if ("_3548" in script) "3548" else "enc2"
             return ComciEndpoint(
                 route = required("route"), searchPrefix = required("searchPrefix"), dataPrefix = required("dataPrefix"),
                 decryptionKey = decryptionKey(script, config),
-                responseFormat = config.patterns("format").firstNotNullOfOrNull { Regex(it).find(script)?.groupValues?.get(1) } ?: "enc2",
-                encodedSearch = Regex(config.encodedSearchPattern).containsMatchIn(script),
+                responseFormat = format,
+                encodedSearch = Regex(config.encodedSearchPattern).containsMatchIn(script) || "encodeURIComponent(sc)" in script,
                 dataKeys = fields, protocolConfig = config,
+                requestToken = config.requestTokenPattern?.let { Regex(it).find(script)?.groupValues?.getOrNull(1) },
             )
         }
 

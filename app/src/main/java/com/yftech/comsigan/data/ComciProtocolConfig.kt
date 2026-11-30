@@ -22,6 +22,10 @@ class ComciProtocolConfig private constructor(private val root: JSONObject) {
     val wrapperPattern get() = discovery.getString("wrapperPattern")
     val splitKeyPattern get() = discovery.getString("splitKeyPattern")
     val keyIndexPattern get() = discovery.getString("keyIndexPattern")
+    val legacyKeyPattern get() = discovery.optString("legacyKeyPattern").takeIf { it.isNotEmpty() }
+    val legacyKeyIndexPattern get() = discovery.optString("legacyKeyIndexPattern").takeIf { it.isNotEmpty() }
+    val requestTokenPattern get() = discovery.optString("requestTokenPattern").takeIf { it.isNotEmpty() }
+    fun fallbackPattern(name: String) = discovery.optJSONObject("fallbackPatterns")?.optString(name)?.takeIf { it.isNotEmpty() }
     val encodedSearchPattern get() = discovery.getString("encodedSearchPattern")
     val fieldPatterns: Map<String, String> get() = discovery.getJSONObject("fieldPatterns").strings()
     fun patterns(name: String): List<String> = discovery.getJSONObject("patterns").getJSONArray(name).strings()
@@ -73,6 +77,13 @@ class ComciProtocolConfig private constructor(private val root: JSONObject) {
             require(Regex(pattern, RegexOption.DOT_MATCHES_ALL).toPattern().matcher("").groupCount() >= captures)
         }
         regex(wrapperPattern, 2); regex(splitKeyPattern, 2); regex(keyIndexPattern, 1); regex(encodedSearchPattern, 0)
+        legacyKeyPattern?.let { regex(it, 2) }
+        legacyKeyIndexPattern?.let { regex(it, 1) }
+        requestTokenPattern?.let { regex(it, 1) }
+        discovery.optJSONObject("fallbackPatterns")?.let { patterns ->
+            require(patterns.length() <= 10)
+            for (key in patterns.keys()) regex(patterns.getString(key), 1)
+        }
         val allPatterns = discovery.getJSONObject("patterns")
         require(allPatterns.length() <= 10)
         for (key in listOf("route", "searchPrefix", "dataPrefix", "key", "format")) {

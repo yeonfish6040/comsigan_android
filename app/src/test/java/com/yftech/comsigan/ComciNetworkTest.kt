@@ -45,7 +45,9 @@ class ComciNetworkTest {
         assertTrue("검색 결과가 없음", schools.isNotEmpty())
 
         val school = schools.first()
-        val json = ComciResponse.timetableJson(Http.getBytes(endpoint.timetableUrl(school.code)), endpoint)
+        val timetableUrl = endpoint.timetableUrl(school.code)
+        val timetableBytes = post(endpoint, timetableUrl)
+        val json = ComciResponse.timetableJson(timetableBytes, endpoint)
         val document = ComciDocument(json)
         val timetable = document.timetable(1, 1)
         val monday = timetable.days[0].filter { !it.isEmpty }.map { it.displaySubject }
@@ -56,6 +58,15 @@ class ComciNetworkTest {
     }
 
     private fun search(endpoint: ComciEndpoint, query: String): List<School> {
-        return ComciService.parseSchools(ComciResponse.json(Http.getBytes(endpoint.searchUrl(query)), endpoint))
+        return ComciService.parseSchools(ComciResponse.json(post(endpoint, endpoint.searchUrl(query)), endpoint))
     }
+
+    private fun post(endpoint: ComciEndpoint, url: String): ByteArray = Http.postBytes(
+        url.substringBefore('?'),
+        url.substringAfter('?', "").toByteArray(Charsets.UTF_8),
+        mapOf(
+            "Content-Type" to "text/plain; charset=UTF-8",
+            "X-Hour-Token" to endpoint.requestToken.orEmpty(),
+        ),
+    )
 }

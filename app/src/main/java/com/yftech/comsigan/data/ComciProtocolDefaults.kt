@@ -4,7 +4,7 @@ internal object ComciProtocolDefaults {
     val json = """
 {
   "schemaVersion": 1,
-  "revision": "2026-11-07.1",
+  "revision": "2026-11-30.3",
   "baseURL": "http://comci.net:4082",
   "refreshSeconds": 900,
   "discovery": {
@@ -34,6 +34,14 @@ internal object ComciProtocolDefaults {
     "encodedSearchPattern": "btoa\\(['\"]\\d+l['\"]\\s*\\+\\s*encodeURIComponent\\(",
     "splitKeyPattern": "CryptoJS\\.enc\\.Hex\\.parse\\(\\(function\\(a\\)\\{return\\s+((?:a\\[\\d+\\]\\+)*a\\[\\d+\\]);\\}\\)\\((\\[[^]]+\\])\\)\\)",
     "keyIndexPattern": "a\\[(\\d+)\\]",
+    "legacyKeyPattern": "return\\s+((?:a\\[\\d+\\]\\s*\\+\\s*)*a\\[\\d+\\])\\s*;?\\s*\\}\\)\\(\\s*(\\[[^]]+\\])",
+    "legacyKeyIndexPattern": "a\\[(\\d+)\\]",
+    "requestTokenPattern": "__HourRequestToken\\s*=\\s*['\\\"]([^'\\\"]*)['\\\"]",
+    "fallbackPatterns": {
+      "route": "url\\s*:\\s*['\\\"]\\./(\\d+)['\\\"]",
+      "searchPrefix": "var\\s+s7\\s*=\\s*['\\\"](\\d+l)['\\\"]",
+      "dataPrefix": "UJ0g\\s*\\(\\s*['\\\"](\\d+_)['\\\"]"
+    },
     "fieldPatterns": {
       "자료481": "원자료\\s*=\\s*Q자료\\(자료\\.(자료\\d+)\\[",
       "자료147": "일일자료\\s*=\\s*Q자료\\(자료\\.(자료\\d+)\\[",
@@ -106,7 +114,7 @@ internal object ComciProtocolDefaults {
     "nameIndex": 2,
     "regionIndex": 1,
     "markerIndex": 0,
-    "codeDivisor": 6347,
+    "codeDivisor": 8383,
     "codeOffset": 2
   }
 }

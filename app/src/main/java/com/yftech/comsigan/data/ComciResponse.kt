@@ -14,7 +14,10 @@ object ComciResponse {
     /** 학교 검색도 enc5 봉투를 사용하므로 시간표 스키마 검사와 복호화를 나눈다. */
     fun json(bytes: ByteArray, endpoint: ComciEndpoint): String {
         val text = bytes.toString(Charsets.UTF_8).trimEnd('\u0000')
-        if (!text.startsWith("enc")) {
+        val format = text.substringBefore(':')
+        val encrypted = format in endpoint.config.hexFormats(endpoint.responseFormat) + endpoint.config.base64Formats(endpoint.responseFormat)
+        if (!encrypted) {
+            if (text.startsWith("enc")) throw ComciException("시간표 자료를 복호화하지 못했습니다.")
             if (!endpoint.config.allowPlaintext) throw ComciException("시간표 자료를 복호화하지 못했습니다.")
             return Http.sanitizedJson(bytes)
         }
@@ -46,6 +49,7 @@ object ComciResponse {
 
     private fun normalize(json: String, endpoint: ComciEndpoint): String {
         val root = JSONObject(json)
+        if (root.has("GYM862")) return root.toString()
         // 필드 이름이 다시 바뀌면 빈 시간표를 정상 자료로 캐시하지 않고 요청 형식을 재탐색한다.
         // 예전 고정 이름이 우연히 응답에 있어도, 현재 페이지가 지정한 원본 배열을 확인해야 한다.
         for (canonical in listOf("자료147", "자료481", "자료446", "자료492")) {

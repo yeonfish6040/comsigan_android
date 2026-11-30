@@ -12,9 +12,6 @@ import java.util.Date
 object ComciService {
     /** 캐시 유효 시간. */
     private const val CACHE_LIFETIME_MS = 30 * 60 * 1000L
-    /** 호출 상수 재확인 주기. */
-    private const val ENDPOINT_LIFETIME_MS = 24 * 60 * 60 * 1000L
-
     // MARK: 학교 검색
 
     suspend fun searchSchools(context: Context, name: String): List<School> = withContext(Dispatchers.IO) {
@@ -22,7 +19,16 @@ object ComciService {
         if (query.length < 2) return@withContext emptyList()
 
         withEndpoint(context) { endpoint ->
-            parseSchools(ComciResponse.json(Http.getBytes(endpoint.searchUrl(query)), endpoint), endpoint.config)
+            val url = endpoint.searchUrl(query)
+            val response = Http.postBytes(
+                url.substringBefore('?'),
+                url.substringAfter('?', "").toByteArray(Charsets.UTF_8),
+                mapOf(
+                    "Content-Type" to "text/plain; charset=UTF-8",
+                    "X-Hour-Token" to endpoint.requestToken.orEmpty(),
+                ),
+            )
+            parseSchools(ComciResponse.json(response, endpoint), endpoint.config)
         }
     }
 
@@ -34,14 +40,20 @@ object ComciService {
             val row = rows.opt(index) as? JSONArray ?: return@mapNotNull null
             val marker = ComciDocument.numeric(row.opt(config.schoolField("markerIndex")))
             if (marker < 0) return@mapNotNull null
-            val index = marker.toLong() / config.schoolField("codeDivisor") + config.schoolField("codeOffset")
-            if (index < 0 || index >= row.length()) return@mapNotNull null
-            val codeIndex = index.toInt()
-            School(
-                code = ComciDocument.numeric(row.opt(codeIndex)),
-                name = row.optString(config.schoolField("nameIndex")),
-                region = row.optString(config.schoolField("regionIndex")),
-            ).takeIf { it.code > 0 }
+            val divisors = listOf(config.schoolField("codeDivisor"), 8383, 6347).distinct()
+            val code = divisors.firstNotNullOfOrNull { divisor ->
+                val codeIndex = marker.toLong() / divisor + config.schoolField("codeOffset")
+                if (codeIndex !in 0 until row.length().toLong()) return@firstNotNullOfOrNull null
+                val codeValue = row.opt(codeIndex.toInt())
+                val parsedCode = (codeValue as? Number)?.toInt()
+                    ?: (ComciEndpoint.decodeObfuscatedString(codeValue) ?: codeValue as? String)?.trim()?.toIntOrNull()
+                parsedCode?.takeIf { it > 1000 }
+            } ?: return@mapNotNull null
+            val nameValue = row.opt(config.schoolField("nameIndex"))
+            val regionValue = row.opt(config.schoolField("regionIndex"))
+            val name = ComciEndpoint.decodeObfuscatedString(nameValue) ?: nameValue as? String ?: return@mapNotNull null
+            val region = ComciEndpoint.decodeObfuscatedString(regionValue) ?: regionValue as? String ?: return@mapNotNull null
+            School(code = code, name = name, region = region).takeIf { it.code > 0 }
         }
     }
 
@@ -69,7 +81,15 @@ object ComciService {
 
         try {
             withEndpoint(context) { endpoint ->
-                val bytes = Http.getBytes(endpoint.timetableUrl(school, week.r))
+                val url = endpoint.timetableUrl(school, week.r)
+                val bytes = Http.postBytes(
+                    url.substringBefore('?'),
+                    url.substringAfter('?', "").toByteArray(Charsets.UTF_8),
+                    mapOf(
+                        "Content-Type" to "text/plain; charset=UTF-8",
+                        "X-Hour-Token" to endpoint.requestToken.orEmpty(),
+                    ),
+                )
                 val json = ComciResponse.timetableJson(bytes, endpoint)
                 val document = ComciDocument(json) // 복호화와 파싱에 성공한 것만 캐시한다
                 cacheFile(context, school, week).writeText(json)
@@ -196,39 +216,8 @@ object ComciService {
 
     private fun endpoint(context: Context, config: ComciProtocolConfig, forceRefresh: Boolean = false): ComciEndpoint {
         if (!config.discoveryEnabled) return config.fixedEndpoint()
-        val prefs = AppSettings.prefs(context)
-        val key = "configuredComciEndpointV1"
-        val stored = prefs.getString(key, null)
-        val checkedAt = prefs.getLong(key + "CheckedAt", 0)
-        if (!forceRefresh && stored != null && System.currentTimeMillis() - checkedAt < ENDPOINT_LIFETIME_MS) {
-            runCatching {
-                val json = JSONObject(stored)
-                require(json.getString("configId") == config.cacheId)
-                return ComciEndpoint(
-                    route = json.getString("route"), searchPrefix = json.getString("searchPrefix"),
-                    dataPrefix = json.getString("dataPrefix"), decryptionKey = json.getString("decryptionKey"),
-                    responseFormat = json.getString("responseFormat"), encodedSearch = json.getBoolean("encodedSearch"),
-                    dataKeys = json.getJSONObject("dataKeys").let { keys -> keys.keys().asSequence().associateWith { keys.getString(it) } },
-                    protocolConfig = config,
-                )
-            }
-        }
-        val discovered = ComciEndpoint.discover(config)
-        val encoded = JSONObject()
-            .put("configId", config.cacheId)
-            .put("route", discovered.route)
-            .put("searchPrefix", discovered.searchPrefix)
-            .put("dataPrefix", discovered.dataPrefix)
-            .put("decryptionKey", discovered.decryptionKey)
-            .put("responseFormat", discovered.responseFormat)
-            .put("encodedSearch", discovered.encodedSearch)
-            .put("dataKeys", JSONObject(discovered.dataKeys))
-            .toString()
-        prefs.edit()
-            .putString(key, encoded)
-            .putLong(key + "CheckedAt", System.currentTimeMillis())
-            .apply()
-        return discovered
+        // 요청 토큰은 /st 응답마다 바뀔 수 있으므로 엔드포인트와 함께 저장하지 않는다.
+        return ComciEndpoint.discover(config)
     }
 
     // MARK: 디스크 캐시
